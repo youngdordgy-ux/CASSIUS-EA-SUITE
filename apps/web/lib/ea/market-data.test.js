@@ -1,6 +1,6 @@
 
 import { describe, it, expect } from "vitest";
-import { validateCandle } from "./market-data";
+import { validateCandle } from "./marketData";
 
 const validCandle = {
   instrument: "EURUSD",
