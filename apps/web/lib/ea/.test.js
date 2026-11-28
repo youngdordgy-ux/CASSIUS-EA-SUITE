@@ -1,17 +1,21 @@
 
 import { describe, it, expect } from "vitest";
 
-import { validateCandle } from "./market-data";
-import { evaluateStrategy } from "./strategy-engine";
+import { validateCandle } from "./marketData";
+import { evaluateStrategy } from "./strategyEngine";
+
 import {
   validateRiskSettings,
   checkSimulationRisk
-} from "./risk-manager";
-import { runBacktest } from "./backtest-engine";
+} from "./riskManager";
+
+import { runBacktest } from "./backtestEngine";
+
 import {
   openSimulatedPosition,
   closeSimulatedPosition
-} from "./execution-engine";
+} from "./executionEngine";
+
 import { evaluateEA } from "./engine";
 import { EA_CONFIG, validateEAConfig } from "./config";
 
