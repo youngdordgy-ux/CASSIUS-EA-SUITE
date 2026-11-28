@@ -4,7 +4,7 @@ import { describe, it, expect } from "vitest";
 import {
   validateRiskSettings,
   checkSimulationRisk,
-} from "./risk-manager";
+} from "./riskManager";
 
 const settings = {
   maxOpenPositions: 3,
