@@ -10,7 +10,7 @@ import {
 import {
   openSimulatedPosition,
   closeSimulatedPosition,
-} from "./execution-engine";
+} from "./executionEngine";
 
 afterEach(() => {
   vi.unstubAllGlobals();
