@@ -1,7 +1,7 @@
 
-import { validateCandle } from "./market-data";
-import { evaluateStrategy } from "./strategy-engine";
-import { checkSimulationRisk } from "./risk-manager";
+import { validateCandle } from "./marketData";
+import { evaluateStrategy } from "./strategyEngine";
+import { checkSimulationRisk } from "./riskManager";
 
 const DEFAULT_RISK_SETTINGS = {
   maxOpenPositions: 3,
