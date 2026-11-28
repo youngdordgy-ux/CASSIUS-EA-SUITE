@@ -1,5 +1,5 @@
 
-import { evaluateStrategy } from "./strategy-engine";
+import { evaluateStrategy } from "./strategyEngine";
 
 export function runBacktest(candles, settings = {}) {
   if (!Array.isArray(candles) || candles.length < 32) {
