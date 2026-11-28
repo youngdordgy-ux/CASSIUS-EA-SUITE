@@ -23,7 +23,8 @@ jobs:
 
       - name: Install dependencies
         run: npm install
-
+      - name: Run EA engine tests
+        run: npm run test --workspace=cassius-ea-web
       - name: Build CASSIUS
         run: npm run build
         env:
