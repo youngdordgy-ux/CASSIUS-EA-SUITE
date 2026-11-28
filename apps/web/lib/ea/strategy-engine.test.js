@@ -1,6 +1,6 @@
 
 import { describe, it, expect } from "vitest";
-import { evaluateStrategy } from "./strategy-engine";
+import { validateCandle } from "./marketData";
 
 function makeCandles(prices) {
   return prices.map((price) => ({
