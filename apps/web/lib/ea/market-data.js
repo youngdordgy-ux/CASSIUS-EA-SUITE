@@ -20,15 +20,24 @@ const SUPPORTED_TIMEFRAMES = [
 export function validateCandle(candle) {
   const errors = [];
 
-  if (!candle || typeof candle !== "object") {
+  if (
+    !candle ||
+    typeof candle !== "object" ||
+    Array.isArray(candle)
+  ) {
     return {
       valid: false,
       errors: ["Invalid candle record."],
     };
   }
 
-  const instrument = String(candle.instrument || "").toUpperCase();
-  const timeframe = String(candle.timeframe || "").toUpperCase();
+  const instrument = String(
+    candle.instrument || ""
+  ).toUpperCase();
+
+  const timeframe = String(
+    candle.timeframe || ""
+  ).toUpperCase();
 
   if (!SUPPORTED_INSTRUMENTS.includes(instrument)) {
     errors.push("Unsupported instrument.");
@@ -40,52 +49,87 @@ export function validateCandle(candle) {
 
   const openTime = new Date(candle.open_time);
 
-  if (Number.isNaN(openTime.getTime())) {
+  if (
+    !candle.open_time ||
+    Number.isNaN(openTime.getTime())
+  ) {
     errors.push("Invalid candle timestamp.");
   }
 
-  const prices = {
-    open_price: Number(candle.open_price),
-    high_price: Number(candle.high_price),
-    low_price: Number(candle.low_price),
-    close_price: Number(candle.close_price),
-    volume: Number(candle.volume ?? 0),
-  };
+  const priceFields = [
+    "open_price",
+    "high_price",
+    "low_price",
+    "close_price",
+  ];
 
-  for (const [field, value] of Object.entries(prices)) {
-    if (!Number.isFinite(value)) {
-      errors.push(`Invalid ${field}.`);
+  const prices = {};
+
+  for (const field of priceFields) {
+    const rawValue = candle[field];
+
+    if (
+      rawValue === undefined ||
+      rawValue === null ||
+      rawValue === ""
+    ) {
+      errors.push(`Missing ${field}.`);
+      continue;
     }
+
+    const value = Number(rawValue);
+
+    if (!Number.isFinite(value) || value <= 0) {
+      errors.push(`Invalid ${field}.`);
+      continue;
+    }
+
+    prices[field] = value;
+  }
+
+  const volume = Number(candle.volume ?? 0);
+
+  if (!Number.isFinite(volume) || volume < 0) {
+    errors.push("Invalid volume.");
   }
 
   if (
-    Object.values(prices).every(Number.isFinite)
+    priceFields.every((field) =>
+      Number.isFinite(prices[field])
+    )
   ) {
     if (prices.high_price < prices.low_price) {
-      errors.push("High price cannot be below low price.");
+      errors.push(
+        "High price cannot be below low price."
+      );
     }
 
     if (
       prices.high_price <
-      Math.max(prices.open_price, prices.close_price)
+      Math.max(
+        prices.open_price,
+        prices.close_price
+      )
     ) {
       errors.push("High price is inconsistent.");
     }
 
     if (
       prices.low_price >
-      Math.min(prices.open_price, prices.close_price)
+      Math.min(
+        prices.open_price,
+        prices.close_price
+      )
     ) {
       errors.push("Low price is inconsistent.");
-    }
-
-    if (prices.volume < 0) {
-      errors.push("Volume cannot be negative.");
     }
   }
 
   if (errors.length > 0) {
-    return { valid: false, errors };
+    return {
+      valid: false,
+      errors,
+    };
   }
 
   return {
@@ -95,6 +139,7 @@ export function validateCandle(candle) {
       timeframe,
       open_time: openTime.toISOString(),
       ...prices,
+      volume,
       data_source: String(
         candle.data_source || "historical"
       ),
