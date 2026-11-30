@@ -1,13 +1,13 @@
 
-const SUPPORTED_INSTRUMENTS = [
+const SUPPORTED_INSTRUMENTS = Object.freeze([
   "EURUSD",
   "GBPUSD",
   "USDJPY",
   "AUDUSD",
   "USDCAD",
-];
+]);
 
-const SUPPORTED_TIMEFRAMES = [
+const SUPPORTED_TIMEFRAMES = Object.freeze([
   "M1",
   "M5",
   "M15",
@@ -15,7 +15,14 @@ const SUPPORTED_TIMEFRAMES = [
   "H1",
   "H4",
   "D1",
-];
+]);
+
+const PRICE_FIELDS = Object.freeze([
+  "open_price",
+  "high_price",
+  "low_price",
+  "close_price",
+]);
 
 export function validateCandle(candle) {
   const errors = [];
@@ -32,12 +39,12 @@ export function validateCandle(candle) {
   }
 
   const instrument = String(
-    candle.instrument || ""
-  ).toUpperCase();
+    candle.instrument ?? ""
+  ).trim().toUpperCase();
 
   const timeframe = String(
-    candle.timeframe || ""
-  ).toUpperCase();
+    candle.timeframe ?? ""
+  ).trim().toUpperCase();
 
   if (!SUPPORTED_INSTRUMENTS.includes(instrument)) {
     errors.push("Unsupported instrument.");
@@ -47,25 +54,27 @@ export function validateCandle(candle) {
     errors.push("Unsupported timeframe.");
   }
 
-  const openTime = new Date(candle.open_time);
+  let openTime = null;
 
   if (
-    !candle.open_time ||
-    Number.isNaN(openTime.getTime())
+    typeof candle.open_time !== "string" &&
+    typeof candle.open_time !== "number" &&
+    !(candle.open_time instanceof Date)
   ) {
     errors.push("Invalid candle timestamp.");
-  }
+  } else {
+    const parsedTime = new Date(candle.open_time);
 
-  const priceFields = [
-    "open_price",
-    "high_price",
-    "low_price",
-    "close_price",
-  ];
+    if (Number.isNaN(parsedTime.getTime())) {
+      errors.push("Invalid candle timestamp.");
+    } else {
+      openTime = parsedTime.toISOString();
+    }
+  }
 
   const prices = {};
 
-  for (const field of priceFields) {
+  for (const field of PRICE_FIELDS) {
     const rawValue = candle[field];
 
     if (
@@ -87,39 +96,43 @@ export function validateCandle(candle) {
     prices[field] = value;
   }
 
-  const volume = Number(candle.volume ?? 0);
+  const rawVolume = candle.volume ?? 0;
+  const volume = Number(rawVolume);
 
-  if (!Number.isFinite(volume) || volume < 0) {
+  if (!Number.isFinite(volume)) {
     errors.push("Invalid volume.");
+  } else if (volume < 0) {
+    errors.push("Volume cannot be negative.");
   }
 
-  if (
-    priceFields.every((field) =>
-      Number.isFinite(prices[field])
-    )
-  ) {
-    if (prices.high_price < prices.low_price) {
+  const allPricesValid = PRICE_FIELDS.every(
+    (field) => Number.isFinite(prices[field])
+  );
+
+  if (allPricesValid) {
+    const {
+      open_price,
+      high_price,
+      low_price,
+      close_price,
+    } = prices;
+
+    if (high_price < low_price) {
       errors.push(
         "High price cannot be below low price."
       );
     }
 
     if (
-      prices.high_price <
-      Math.max(
-        prices.open_price,
-        prices.close_price
-      )
+      high_price <
+      Math.max(open_price, close_price)
     ) {
       errors.push("High price is inconsistent.");
     }
 
     if (
-      prices.low_price >
-      Math.min(
-        prices.open_price,
-        prices.close_price
-      )
+      low_price >
+      Math.min(open_price, close_price)
     ) {
       errors.push("Low price is inconsistent.");
     }
@@ -137,12 +150,55 @@ export function validateCandle(candle) {
     candle: {
       instrument,
       timeframe,
-      open_time: openTime.toISOString(),
+      open_time: openTime,
       ...prices,
       volume,
       data_source: String(
-        candle.data_source || "historical"
-      ),
+        candle.data_source ?? "historical"
+      ).trim() || "historical",
     },
   };
+}
+
+export function validateCandles(candles) {
+  if (!Array.isArray(candles)) {
+    return {
+      valid: false,
+      errors: ["Candle data must be an array."],
+      candles: [],
+    };
+  }
+
+  const validatedCandles = [];
+  const errors = [];
+
+  candles.forEach((candle, index) => {
+    const result = validateCandle(candle);
+
+    if (!result.valid) {
+      errors.push({
+        index,
+        errors: result.errors,
+      });
+    } else {
+      validatedCandles.push(result.candle);
+    }
+  });
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    candles: validatedCandles,
+    total: candles.length,
+    accepted: validatedCandles.length,
+    rejected: errors.length,
+  };
+}
+
+export function getSupportedInstruments() {
+  return [...SUPPORTED_INSTRUMENTS];
+}
+
+export function getSupportedTimeframes() {
+  return [...SUPPORTED_TIMEFRAMES];
 }
