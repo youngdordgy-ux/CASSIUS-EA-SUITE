@@ -1,6 +1,6 @@
 
 import { describe, it, expect } from "vitest";
-import { validateCandle } from "./marketData";
+import { evaluateStrategy } from "./strategy-engine";
 
 function makeCandles(prices) {
   return prices.map((price) => ({
@@ -8,7 +8,7 @@ function makeCandles(prices) {
   }));
 }
 
-describe("SMA strategy engine", () => {
+describe("CASSIUS EA strategy engine", () => {
   it("detects a BUY crossover", () => {
     const candles = makeCandles([3, 2, 1, 2, 3]);
 
@@ -34,12 +34,13 @@ describe("SMA strategy engine", () => {
   });
 
   it("returns HOLD when there is insufficient data", () => {
-    const candles = makeCandles([1, 2, 3]);
-
-    const result = evaluateStrategy(candles, {
-      fastPeriod: 2,
-      slowPeriod: 3,
-    });
+    const result = evaluateStrategy(
+      makeCandles([1, 2, 3]),
+      {
+        fastPeriod: 2,
+        slowPeriod: 3,
+      }
+    );
 
     expect(result.signal).toBe("HOLD");
     expect(result.fastAverage).toBeNull();
@@ -62,25 +63,39 @@ describe("SMA strategy engine", () => {
   });
 
   it("rejects invalid closing prices", () => {
-    const candles = makeCandles([1, 2, "invalid", 4]);
-
     expect(() =>
-      evaluateStrategy(candles, {
-        fastPeriod: 2,
-        slowPeriod: 3,
-      })
+      evaluateStrategy(
+        makeCandles([1, 2, "invalid", 4]),
+        {
+          fastPeriod: 2,
+          slowPeriod: 3,
+        }
+      )
     ).toThrow("Invalid candle closing prices.");
   });
 
-  it("reports the strategy name", () => {
-    const candles = makeCandles([3, 2, 1, 2, 3]);
+  it("reports the strategy name and candle count", () => {
+    const result = evaluateStrategy(
+      makeCandles([3, 2, 1, 2, 3]),
+      {
+        fastPeriod: 2,
+        slowPeriod: 3,
+      }
+    );
 
-    const result = evaluateStrategy(candles, {
+    expect(result.strategy).toBe("SMA_CROSSOVER");
+    expect(result.evaluatedCandles).toBe(5);
+  });
+
+  it("does not modify the original candle data", () => {
+    const candles = makeCandles([3, 2, 1, 2, 3]);
+    const original = structuredClone(candles);
+
+    evaluateStrategy(candles, {
       fastPeriod: 2,
       slowPeriod: 3,
     });
 
-    expect(result.strategy).toBe("SMA_CROSSOVER");
-    expect(result.evaluatedCandles).toBe(5);
+    expect(candles).toEqual(original);
   });
 });
