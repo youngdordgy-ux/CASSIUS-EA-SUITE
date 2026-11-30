@@ -1,6 +1,6 @@
 
 function calculateSMA(values, period) {
-  if (values.length < period) {
+  if (!Array.isArray(values) || values.length < period) {
     return null;
   }
 
@@ -32,12 +32,10 @@ export function evaluateStrategy(candles, settings = {}) {
   }
 
   const prices = candles.map((candle) =>
-    Number(candle.close_price)
+    Number(candle?.close_price)
   );
 
-  if (
-    prices.some((price) => !Number.isFinite(price))
-  ) {
+  if (prices.some((price) => !Number.isFinite(price))) {
     throw new Error("Invalid candle closing prices.");
   }
 
@@ -47,6 +45,8 @@ export function evaluateStrategy(candles, settings = {}) {
       reason: "Not enough historical candles.",
       fastAverage: null,
       slowAverage: null,
+      strategy: "SMA_CROSSOVER",
+      evaluatedCandles: prices.length,
     };
   }
 
