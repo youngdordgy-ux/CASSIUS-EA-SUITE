@@ -1,6 +1,12 @@
 
 import { describe, it, expect } from "vitest";
-import { validateCandle } from "./marketData";
+
+import {
+  validateCandle,
+  validateCandles,
+  getSupportedInstruments,
+  getSupportedTimeframes,
+} from "./market-data";
 
 const validCandle = {
   instrument: "EURUSD",
@@ -14,7 +20,7 @@ const validCandle = {
   data_source: "test",
 };
 
-describe("Market data validation", () => {
+describe("CASSIUS EA market data validation", () => {
   it("accepts a valid market candle", () => {
     const result = validateCandle(validCandle);
 
@@ -23,7 +29,27 @@ describe("Market data validation", () => {
     expect(result.candle.timeframe).toBe("M5");
   });
 
-  it("rejects an unsupported instrument", () => {
+  it("normalizes instrument names", () => {
+    const result = validateCandle({
+      ...validCandle,
+      instrument: "eurusd",
+    });
+
+    expect(result.valid).toBe(true);
+    expect(result.candle.instrument).toBe("EURUSD");
+  });
+
+  it("normalizes timeframe names", () => {
+    const result = validateCandle({
+      ...validCandle,
+      timeframe: "m5",
+    });
+
+    expect(result.valid).toBe(true);
+    expect(result.candle.timeframe).toBe("M5");
+  });
+
+  it("rejects unsupported instruments", () => {
     const result = validateCandle({
       ...validCandle,
       instrument: "BTCUSD",
@@ -35,7 +61,7 @@ describe("Market data validation", () => {
     );
   });
 
-  it("rejects an unsupported timeframe", () => {
+  it("rejects unsupported timeframes", () => {
     const result = validateCandle({
       ...validCandle,
       timeframe: "W1",
@@ -47,7 +73,7 @@ describe("Market data validation", () => {
     );
   });
 
-  it("rejects an invalid timestamp", () => {
+  it("rejects invalid timestamps", () => {
     const result = validateCandle({
       ...validCandle,
       open_time: "not-a-date",
@@ -59,13 +85,52 @@ describe("Market data validation", () => {
     );
   });
 
-  it("rejects inconsistent high and low prices", () => {
+  it("rejects missing timestamps", () => {
+    const candle = { ...validCandle };
+    delete candle.open_time;
+
+    const result = validateCandle(candle);
+
+    expect(result.valid).toBe(false);
+    expect(result.errors).toContain(
+      "Invalid candle timestamp."
+    );
+  });
+
+  it("rejects missing price fields", () => {
+    const candle = { ...validCandle };
+    delete candle.close_price;
+
+    const result = validateCandle(candle);
+
+    expect(result.valid).toBe(false);
+    expect(result.errors).toContain(
+      "Missing close_price."
+    );
+  });
+
+  it("rejects non-positive prices", () => {
+    const result = validateCandle({
+      ...validCandle,
+      close_price: 0,
+    });
+
+    expect(result.valid).toBe(false);
+    expect(result.errors).toContain(
+      "Invalid close_price."
+    );
+  });
+
+  it("rejects invalid high and low relationships", () => {
     const result = validateCandle({
       ...validCandle,
       high_price: 1.0900,
     });
 
     expect(result.valid).toBe(false);
+    expect(result.errors).toContain(
+      "High price is inconsistent."
+    );
   });
 
   it("rejects negative volume", () => {
@@ -80,19 +145,71 @@ describe("Market data validation", () => {
     );
   });
 
-  it("normalizes instrument names to uppercase", () => {
+  it("rejects non-numeric volume", () => {
     const result = validateCandle({
       ...validCandle,
-      instrument: "eurusd",
+      volume: "invalid",
     });
 
+    expect(result.valid).toBe(false);
+    expect(result.errors).toContain(
+      "Invalid volume."
+    );
+  });
+
+  it("uses historical as the default data source", () => {
+    const candle = { ...validCandle };
+    delete candle.data_source;
+
+    const result = validateCandle(candle);
+
     expect(result.valid).toBe(true);
-    expect(result.candle.instrument).toBe("EURUSD");
+    expect(result.candle.data_source).toBe("historical");
   });
 
   it("rejects a missing candle", () => {
     const result = validateCandle(null);
 
     expect(result.valid).toBe(false);
+    expect(result.errors).toContain(
+      "Invalid candle record."
+    );
+  });
+
+  it("rejects non-array candle collections", () => {
+    const result = validateCandles(null);
+
+    expect(result.valid).toBe(false);
+    expect(result.candles).toEqual([]);
+  });
+
+  it("validates a collection of candles", () => {
+    const result = validateCandles([
+      validCandle,
+      {
+        ...validCandle,
+        instrument: "INVALID",
+      },
+    ]);
+
+    expect(result.valid).toBe(false);
+    expect(result.total).toBe(2);
+    expect(result.accepted).toBe(1);
+    expect(result.rejected).toBe(1);
+  });
+
+  it("returns supported instruments", () => {
+    expect(getSupportedInstruments()).toEqual([
+      "EURUSD",
+      "GBPUSD",
+      "USDJPY",
+      "AUDUSD",
+      "USDCAD",
+    ]);
+  });
+
+  it("returns supported timeframes", () => {
+    expect(getSupportedTimeframes()).toContain("M5");
+    expect(getSupportedTimeframes()).toContain("H1");
   });
 });
