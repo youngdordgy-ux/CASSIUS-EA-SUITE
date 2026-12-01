@@ -19,6 +19,12 @@ describe("Market data", () => {
     expect(validateCandle(null).valid).toBe(false);
   });
 
+  it("rejects non-object candle values", () => {
+    for (const invalidCandle of [null, undefined, "EURUSD", 42, true]) {
+      expect(validateCandle(invalidCandle).valid).toBe(false);
+    }
+  });
+
   it("rejects a missing instrument", () => {
     const { instrument, ...candle } = validCandle;
     expect(validateCandle(candle).valid).toBe(false);
@@ -29,8 +35,14 @@ describe("Market data", () => {
     expect(validateCandle(candle).valid).toBe(false);
   });
 
-  it("rejects invalid prices", () => {
+  it("rejects zero prices", () => {
     expect(validateCandle({ ...validCandle, open_price: 0 }).valid).toBe(false);
+  });
+
+  it("rejects negative prices", () => {
+    for (const key of ["open_price", "high_price", "low_price", "close_price"]) {
+      expect(validateCandle({ ...validCandle, [key]: -1 }).valid).toBe(false);
+    }
   });
 
   it("rejects NaN and infinite prices", () => {
