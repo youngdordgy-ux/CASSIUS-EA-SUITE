@@ -1,6 +1,6 @@
 
 import { describe, it, expect } from "vitest";
-import { runBacktest } from "./backtestEngine";
+import { runBacktest } from "./backtest-engine";
 
 function makeCandles(prices) {
   return prices.map((price, index) => ({
