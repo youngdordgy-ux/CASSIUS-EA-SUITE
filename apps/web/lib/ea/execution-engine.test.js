@@ -3,33 +3,23 @@ import { openSimulatedPosition, closeSimulatedPosition } from "./execution-engin
 
 afterEach(() => vi.unstubAllGlobals());
 
-describe("Execution engine", () => {
-  it("opens a BUY position", () => {
+describe("Simulation-only execution", () => {
+  it("opens Forex and crypto paper positions", () => {
     vi.stubGlobal("crypto", { randomUUID: () => "test-id" });
-    const position = openSimulatedPosition({ instrument: "EURUSD", direction: "BUY", entryPrice: 1.1, quantity: 2 });
-    expect(position.id).toBe("test-id");
-    expect(position.status).toBe("OPEN");
+    expect(openSimulatedPosition({ instrument: "EURUSD", direction: "BUY", entryPrice: 1.1, quantity: 2 })).toMatchObject({ id: "test-id", assetClass: "forex", status: "OPEN", executionMode: "SIMULATION_ONLY" });
+    expect(openSimulatedPosition({ instrument: "BTCUSD", direction: "SELL", entryPrice: 60000, quantity: 0.1 })).toMatchObject({ assetClass: "cryptocurrency", status: "OPEN" });
   });
-
-  it("rejects invalid instrument", () => {
-    expect(() => openSimulatedPosition({ instrument: "", direction: "BUY", entryPrice: 1.1, quantity: 1 })).toThrow("A valid instrument is required.");
+  it("rejects unsupported instruments, mismatched asset classes, and invalid inputs", () => {
+    expect(() => openSimulatedPosition({ instrument: "NOPE", direction: "BUY", entryPrice: 1, quantity: 1 })).toThrow();
+    expect(() => openSimulatedPosition({ instrument: "BTCUSD", assetClass: "forex", direction: "BUY", entryPrice: 1, quantity: 1 })).toThrow("Asset class does not match instrument.");
+    expect(() => openSimulatedPosition({ instrument: "EURUSD", direction: "HOLD", entryPrice: 1, quantity: 1 })).toThrow("Direction must be BUY or SELL.");
+    expect(() => openSimulatedPosition({ instrument: "EURUSD", direction: "BUY", entryPrice: NaN, quantity: 1 })).toThrow("Invalid entry price.");
   });
-
-  it("rejects invalid direction", () => {
-    expect(() => openSimulatedPosition({ instrument: "EURUSD", direction: "HOLD", entryPrice: 1.1, quantity: 1 })).toThrow("Direction must be BUY or SELL.");
-  });
-
-  it("calculates BUY profit", () => {
-    const position = openSimulatedPosition({ instrument: "EURUSD", direction: "BUY", entryPrice: 1.1, quantity: 2 });
-    expect(closeSimulatedPosition({ position, exitPrice: 1.2 }).simulatedPnl).toBeCloseTo(0.2);
-  });
-
-  it("calculates SELL profit", () => {
-    const position = openSimulatedPosition({ instrument: "EURUSD", direction: "SELL", entryPrice: 1.2, quantity: 2 });
-    expect(closeSimulatedPosition({ position, exitPrice: 1.1 }).simulatedPnl).toBeCloseTo(0.2);
-  });
-
-  it("rejects closing closed positions", () => {
-    expect(() => closeSimulatedPosition({ position: { status: "CLOSED" }, exitPrice: 1.2 })).toThrow("An open simulated position is required.");
+  it("calculates simulation P&L and closes positions", () => {
+    const buy = openSimulatedPosition({ instrument: "EURUSD", direction: "BUY", entryPrice: 1.1, quantity: 2 });
+    expect(closeSimulatedPosition({ position: buy, exitPrice: 1.2 })).toMatchObject({ status: "CLOSED", simulatedPnl: 0.2, executionMode: "SIMULATION_ONLY" });
+    const sell = openSimulatedPosition({ instrument: "BTCUSD", direction: "SELL", entryPrice: 61000, quantity: 0.1 });
+    expect(closeSimulatedPosition({ position: sell, exitPrice: 60000 }).simulatedPnl).toBeCloseTo(100);
+    expect(() => closeSimulatedPosition({ position: { status: "CLOSED" }, exitPrice: 1 })).toThrow("An open simulated position is required.");
   });
 });

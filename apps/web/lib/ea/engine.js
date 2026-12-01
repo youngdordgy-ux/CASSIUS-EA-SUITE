@@ -2,20 +2,16 @@ import { EA_CONFIG } from "./config";
 import { evaluateStrategy } from "./strategy-engine";
 import { validateCandle } from "./market-data";
 
-export function evaluateEA(candle) {
-  const candleResult = validateCandle(candle);
-  if (!candleResult.valid) {
-    return { allowed: false, signal: "HOLD", reason: candleResult.error };
+/** Research evaluation only. A single candle is accepted for compatibility and returns HOLD. */
+export function evaluateEA(input, options = {}) {
+  const candles = Array.isArray(input) ? input : input ? [input] : [];
+  for (const candle of candles) {
+    const validation = validateCandle(candle);
+    if (!validation.valid) return { allowed: false, signal: "HOLD", researchSignal: "NEUTRAL", reason: validation.error };
   }
-
-  if (EA_CONFIG.environment !== "simulation") {
-    return { allowed: false, signal: "HOLD", reason: "EA is not running in simulation mode." };
+  if (EA_CONFIG.environment !== "simulation" || EA_CONFIG.modules.liveExecution !== false) {
+    return { allowed: false, signal: "HOLD", researchSignal: "NEUTRAL", reason: "EA is not configured for simulation-only research." };
   }
-
-  const result = evaluateStrategy([candle, candle]);
-  return {
-    allowed: true,
-    signal: result.signal,
-    reason: result.reason,
-  };
+  const result = evaluateStrategy(candles, options);
+  return { allowed: true, ...result };
 }

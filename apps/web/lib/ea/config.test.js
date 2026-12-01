@@ -1,35 +1,29 @@
 import { describe, expect, it } from "vitest";
-
-import { EA_CONFIG, validateEAConfig } from "./config";
+import { EA_CONFIG, getInstrument, isSupportedTimeframe, SUPPORTED_INSTRUMENTS, validateEAConfig } from "./config";
 
 describe("EA configuration", () => {
-  it("exports a simulation-only configuration", () => {
+  it("keeps live execution disabled and simulation configured", () => {
     expect(EA_CONFIG.environment).toBe("simulation");
     expect(EA_CONFIG.modules.liveExecution).toBe(false);
     expect(EA_CONFIG.simulation.initialBalance).toBeGreaterThan(0);
-  });
-
-  it("accepts the default configuration", () => {
     expect(validateEAConfig()).toEqual({ valid: true, errors: [] });
   });
 
-  it("rejects live execution", () => {
-    const result = validateEAConfig({
-      ...EA_CONFIG,
-      modules: { ...EA_CONFIG.modules, liveExecution: true },
-    });
-
-    expect(result.valid).toBe(false);
-    expect(result.errors).toContain("Live execution must remain disabled.");
+  it("describes all supported Forex and crypto instruments", () => {
+    expect(SUPPORTED_INSTRUMENTS.map(({ symbol }) => symbol)).toEqual([
+      "EURUSD", "GBPUSD", "USDJPY", "AUDUSD", "USDCAD", "USDZAR", "BTCUSD",
+    ]);
+    expect(getInstrument("USDZAR")).toMatchObject({ assetClass: "forex", baseCurrency: "USD", quoteCurrency: "ZAR", supported: true });
+    expect(getInstrument("BTCUSD")).toMatchObject({ assetClass: "cryptocurrency", baseCurrency: "BTC", quoteCurrency: "USD", supported: true });
   });
 
-  it("rejects a non-positive simulation balance", () => {
-    const result = validateEAConfig({
-      ...EA_CONFIG,
-      simulation: { ...EA_CONFIG.simulation, initialBalance: 0 },
-    });
+  it("defines supported timeframes without claiming provider connectivity", () => {
+    for (const timeframe of ["M1", "M5", "M15", "M30", "H1", "H4", "D1"]) expect(isSupportedTimeframe(timeframe)).toBe(true);
+    expect(EA_CONFIG.market.providerConfigured).toBe(false);
+  });
 
-    expect(result.valid).toBe(false);
-    expect(result.errors).toContain("Simulation balance must be positive.");
+  it("rejects unsafe configuration", () => {
+    expect(validateEAConfig({ ...EA_CONFIG, modules: { ...EA_CONFIG.modules, liveExecution: true } }).valid).toBe(false);
+    expect(validateEAConfig({ ...EA_CONFIG, simulation: { initialBalance: 0 } }).valid).toBe(false);
   });
 });
