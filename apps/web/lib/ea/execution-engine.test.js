@@ -9,15 +9,20 @@ describe("Simulation-only execution", () => {
     expect(openSimulatedPosition({ instrument: "EURUSD", direction: "BUY", entryPrice: 1.1, quantity: 2 })).toMatchObject({ id: "test-id", assetClass: "forex", status: "OPEN", executionMode: "SIMULATION_ONLY" });
     expect(openSimulatedPosition({ instrument: "BTCUSD", direction: "SELL", entryPrice: 60000, quantity: 0.1 })).toMatchObject({ assetClass: "cryptocurrency", status: "OPEN" });
   });
+
   it("rejects unsupported instruments, mismatched asset classes, and invalid inputs", () => {
     expect(() => openSimulatedPosition({ instrument: "NOPE", direction: "BUY", entryPrice: 1, quantity: 1 })).toThrow();
     expect(() => openSimulatedPosition({ instrument: "BTCUSD", assetClass: "forex", direction: "BUY", entryPrice: 1, quantity: 1 })).toThrow("Asset class does not match instrument.");
     expect(() => openSimulatedPosition({ instrument: "EURUSD", direction: "HOLD", entryPrice: 1, quantity: 1 })).toThrow("Direction must be BUY or SELL.");
     expect(() => openSimulatedPosition({ instrument: "EURUSD", direction: "BUY", entryPrice: NaN, quantity: 1 })).toThrow("Invalid entry price.");
   });
+
   it("calculates simulation P&L and closes positions", () => {
     const buy = openSimulatedPosition({ instrument: "EURUSD", direction: "BUY", entryPrice: 1.1, quantity: 2 });
-    expect(closeSimulatedPosition({ position: buy, exitPrice: 1.2 })).toMatchObject({ status: "CLOSED", simulatedPnl: 0.2, executionMode: "SIMULATION_ONLY" });
+    const closedBuy = closeSimulatedPosition({ position: buy, exitPrice: 1.2 });
+    expect(closedBuy).toMatchObject({ status: "CLOSED", executionMode: "SIMULATION_ONLY" });
+    expect(closedBuy.simulatedPnl).toBeCloseTo(0.2);
+
     const sell = openSimulatedPosition({ instrument: "BTCUSD", direction: "SELL", entryPrice: 61000, quantity: 0.1 });
     expect(closeSimulatedPosition({ position: sell, exitPrice: 60000 }).simulatedPnl).toBeCloseTo(100);
     expect(() => closeSimulatedPosition({ position: { status: "CLOSED" }, exitPrice: 1 })).toThrow("An open simulated position is required.");
