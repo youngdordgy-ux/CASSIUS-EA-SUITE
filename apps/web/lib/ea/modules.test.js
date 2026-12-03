@@ -6,11 +6,12 @@ import { evaluateStrategy } from "./strategy-engine";
 import { validateRiskSettings, checkSimulationRisk, calculatePositionSize } from "./risk-manager";
 import { runBacktest, runMultiInstrumentBacktest } from "./backtest-engine";
 import { openSimulatedPosition, closeSimulatedPosition } from "./execution-engine";
+import { createPaperTradingAccount, openPaperPosition, closePaperPosition } from "./paper-trading";
 import { createMarketDataProvider, fetchMarketCandles } from "./market-data-provider";
 
 describe("CASSIUS EA public modules", () => {
   it("loads module exports and remains simulation-only", () => {
-    for (const exported of [validateCandle, evaluateStrategy, validateRiskSettings, checkSimulationRisk, calculatePositionSize, runBacktest, runMultiInstrumentBacktest, openSimulatedPosition, closeSimulatedPosition, evaluateEA, validateEAConfig, createMarketDataProvider, fetchMarketCandles]) expect(typeof exported).toBe("function");
+    for (const exported of [validateCandle, evaluateStrategy, validateRiskSettings, checkSimulationRisk, calculatePositionSize, runBacktest, runMultiInstrumentBacktest, openSimulatedPosition, closeSimulatedPosition, createPaperTradingAccount, openPaperPosition, closePaperPosition, evaluateEA, validateEAConfig, createMarketDataProvider, fetchMarketCandles]) expect(typeof exported).toBe("function");
     expect(EA_CONFIG.modules.liveExecution).toBe(false);
   });
 });
