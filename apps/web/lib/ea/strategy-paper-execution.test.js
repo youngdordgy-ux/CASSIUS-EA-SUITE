@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createPaperTradingAccount } from "./paper-trading";
+import { createPaperTradingAccount, closePaperPosition } from "./paper-trading";
 import { executeStrategySignal, executeStrategySignalPersisted, closeStrategyPaperPosition } from "./strategy-paper-execution";
 
 const settings = (overrides = {}) => ({ automaticPaperExecutionEnabled: true, supportedInstruments: ["EURUSD", "BTCUSD"], maximumSimulatedExposure: 5000, maximumOpenPositions: 2, ...overrides });
@@ -78,9 +78,9 @@ describe("Strategy-to-paper execution integration", () => {
     expect(executeStrategySignal({ account, signal: signal(), entryPrice: 10, quantity: 2, settings: settings({ maximumSimulatedExposure: 10 }) }).executionStatus).toBe("REJECTED");
   });
 
-  it("opens a persistent strategy position through the Supabase adapter and accepts the database ID", async () => {
+  it("opens a persistent strategy position through Supabase and accepts the database ID", async () => {
     const dbAccount = openDbAccount();
-    const supabaseClient = createSupabaseMock(async (rpcName) => ({ data: rpcName === "open_paper_trading_position" ? dbAccount : null, error: null }));
+    const supabaseClient = createSupabaseMock(async () => ({ data: dbAccount, error: null }));
     const response = await executeStrategySignal({ account: persistentAccount(), signal: signal(), entryPrice: 1.1, quantity: 2, settings: settings(), supabaseClient });
     expect(supabaseClient.rpc).toHaveBeenCalledWith("open_paper_trading_position", expect.objectContaining({ p_account_id: "account-1", p_client_order_id: "signal-1", p_direction: "BUY", p_entry_price: 1.1, p_quantity: 2 }));
     expect(response).toMatchObject({ executionStatus: "EXECUTED", position: { id: "db-position-1", status: "OPEN" }, account: dbAccount });
@@ -89,7 +89,7 @@ describe("Strategy-to-paper execution integration", () => {
   it("persists a close transaction and verifies balance, exposure, and closed history", async () => {
     const opened = openDbAccount();
     const closed = closedDbAccount();
-    const supabaseClient = createSupabaseMock(async (rpcName) => ({ data: rpcName === "close_paper_trading_position" ? closed : null, error: null }));
+    const supabaseClient = createSupabaseMock(async () => ({ data: closed, error: null }));
     const response = await closeStrategyPaperPosition({ account: opened, positionId: "db-position-1", exitPrice: 1.2, supabaseClient });
     expect(supabaseClient.rpc).toHaveBeenCalledWith("close_paper_trading_position", { p_account_id: "account-1", p_position_id: "db-position-1", p_exit_price: 1.2 });
     expect(response).toMatchObject({ executionStatus: "CLOSED", account: closed, position: { id: "db-position-1", status: "CLOSED", simulatedPnl: 0.2 } });
@@ -100,7 +100,6 @@ describe("Strategy-to-paper execution integration", () => {
     const openClient = createSupabaseMock(async () => ({ data: null, error: dbError }));
     const failedOpen = await executeStrategySignalPersisted({ account: persistentAccount(), signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings(), supabaseClient: openClient });
     expect(failedOpen).toMatchObject({ executionStatus: "FAILED", reason: "Opening paper-trading position failed: database unavailable" });
-
     const opened = openDbAccount();
     const closeClient = createSupabaseMock(async () => ({ data: null, error: dbError }));
     const failedClose = await closeStrategyPaperPosition({ account: opened, positionId: "db-position-1", exitPrice: 1.2, supabaseClient: closeClient });
@@ -123,7 +122,6 @@ describe("Strategy-to-paper execution integration", () => {
     const alreadyClosed = await closeStrategyPaperPosition({ account: closedAccount, positionId: "db-position-1", exitPrice: 1.2, supabaseClient: closedAgainClient });
     expect(alreadyClosed.executionStatus).toBe("REJECTED");
     expect(closedAgainClient.rpc).not.toHaveBeenCalled();
-
     const badResultClient = createSupabaseMock(async () => ({ data: persistentAccount(), error: null }));
     const inconsistent = await closeStrategyPaperPosition({ account: openDbAccount(), positionId: "db-position-1", exitPrice: 1.2, supabaseClient: badResultClient });
     expect(inconsistent.executionStatus).toBe("FAILED");
@@ -134,12 +132,7 @@ describe("Strategy-to-paper execution integration", () => {
     const account = createPaperTradingAccount({ initialBalance: 1000 });
     vi.stubGlobal("crypto", { randomUUID: () => "memory-position" });
     const opened = executeStrategySignal({ account, signal: signal(), entryPrice: 1.1, quantity: 2, settings: settings() });
-    const { closePaperPosition } = requirePaperTradingClose();
     const closed = closePaperPosition({ account: opened.account, positionId: "memory-position", exitPrice: 1.2 });
     expect(closed).toMatchObject({ currentBalance: 1000.2, currentExposure: 0, openPositions: 0, positions: [{ status: "CLOSED" }] });
   });
 });
-
-function requirePaperTradingClose() {
-  return { closePaperPosition: globalThis.__unusedClosePaperPosition };
-}

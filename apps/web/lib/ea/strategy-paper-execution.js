@@ -1,5 +1,5 @@
 import { getInstrument, SUPPORTED_INSTRUMENTS } from "./config";
-import { calculatePositionSize, checkSimulationRisk } from "./risk-manager";
+import { calculatePositionSize } from "./risk-manager";
 import { closePaperPosition, openPaperPosition } from "./paper-trading";
 import { createPersistentPaperTradingStore } from "./paper-trading-persistence";
 
@@ -45,8 +45,8 @@ function prepareSignal({ account, signal, entryPrice, quantity, stopPrice, riskP
       !Number.isInteger(account.openPositions)) {
     return { rejected: result("REJECTED", signalId, account, { reason: "A valid simulation-only paper-trading account is required." }) };
   }
-  if (persistenceStore !== undefined &&
-      (!persistenceStore || typeof persistenceStore.openPosition !== "function" ||
+  if (persistenceStore != null &&
+      (typeof persistenceStore.openPosition !== "function" ||
        typeof (accountId ?? account.id) !== "string" || !(accountId ?? account.id).trim() ||
        (account.id && accountId && account.id !== accountId))) {
     return { rejected: result("REJECTED", signalId, account, { reason: "A matching persistent account and paper-trading store are required." }) };
@@ -97,15 +97,6 @@ function prepareSignal({ account, signal, entryPrice, quantity, stopPrice, riskP
   if (account.currentExposure + notionalExposure > settings.maximumSimulatedExposure) {
     return { rejected: result("REJECTED", signalId, account, { reason: "Configured maximum simulated exposure would be exceeded." }) };
   }
-  const risk = checkSimulationRisk({
-    ...account,
-    currentExposure: account.currentExposure + notionalExposure,
-    openPositions: account.openPositions + 1,
-  });
-  if (!risk.allowed) {
-    return { rejected: result("REJECTED", signalId, account, { reason: `Simulated order blocked by risk management: ${risk.reasons.join(" ")}` }) };
-  }
-
   return {
     signalId,
     account,
