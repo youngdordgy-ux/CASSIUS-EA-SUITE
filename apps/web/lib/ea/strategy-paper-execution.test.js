@@ -101,7 +101,7 @@ describe("Strategy-to-paper execution integration", () => {
   });
 
   it("does not call persistence when signal validation or risk checks reject the order", async () => {
-    const account = persistentAccount({ currentExposure: 190, currentBalance: 1000 });
+    const account = persistentAccount({ currentExposure: 205, currentBalance: 1000 });
     const supabaseClient = createSupabaseMock(account);
     const invalid = await executeStrategySignalPersisted({ account, signal: signal({ signal: "HOLD" }), entryPrice: 1, quantity: 1, settings: settings(), supabaseClient });
     const riskRejected = await executeStrategySignalPersisted({ account, signal: signal({ signalId: "signal-2" }), entryPrice: 1, quantity: 1, settings: settings(), supabaseClient });
