@@ -1,6 +1,6 @@
 import { getInstrument, SUPPORTED_INSTRUMENTS } from "./config";
 import { calculatePositionSize, checkSimulationRisk } from "./risk-manager";
-import { openPaperPosition } from "./paper-trading";
+import { closePaperPosition, openPaperPosition } from "./paper-trading";
 import { createPersistentPaperTradingStore } from "./paper-trading-persistence";
 
 export const DEFAULT_STRATEGY_EXECUTION_SETTINGS = Object.freeze({
@@ -18,6 +18,9 @@ const result = (executionStatus, signalId, account, details = {}) => ({
   reason: null,
   ...details,
 });
+
+const nearlyEqual = (left, right) => Number.isFinite(left) && Number.isFinite(right) &&
+  Math.abs(left - right) <= Math.max(1e-8, Math.abs(right) * 1e-10);
 
 function validateSettings(settings) {
   if (!settings || typeof settings !== "object" ||
@@ -106,90 +109,69 @@ function prepareSignal({ account, signal, entryPrice, quantity, stopPrice, riskP
   return {
     signalId,
     account,
-    order: {
-      clientOrderId: signalId,
-      instrument: signal.instrument,
-      direction: signal.signal,
-      entryPrice,
-      quantity: resolvedQuantity,
-    },
+    order: { clientOrderId: signalId, instrument: signal.instrument, direction: signal.signal, entryPrice, quantity: resolvedQuantity },
     accountId: accountId ?? account.id,
+    notionalExposure,
   };
 }
 
 function classifyFailure(error) {
   const reason = error instanceof Error ? error.message : "Unknown paper execution failure.";
-  const status = /risk management|risk limit|duplicate simulated order|duplicate simulated position ID|unique_paper_order/i.test(reason)
+  const status = /risk management|risk limit|duplicate simulated order|duplicate simulated position ID|unique_paper_order|already closed|open paper-trading position/i.test(reason)
     ? "REJECTED"
     : "FAILED";
   return { status, reason };
 }
 
-/**
- * Executes using in-memory paper accounts by default for backward compatibility.
- * Supply an authenticated Supabase client or persistenceStore with a persistent account
- * to use the database's atomic paper-trading RPCs. Persistent execution returns a Promise.
- */
+function resolveStore({ persistenceStore, supabaseClient }) {
+  if (persistenceStore && supabaseClient) throw new Error("Provide either persistenceStore or supabaseClient, not both.");
+  return persistenceStore ?? (supabaseClient ? createPersistentPaperTradingStore(supabaseClient) : null);
+}
+
+function validateOpenedAccount(persistedAccount, prepared) {
+  if (!persistedAccount || persistedAccount.executionMode !== "SIMULATION_ONLY" ||
+      persistedAccount.id !== prepared.accountId || !Array.isArray(persistedAccount.positions)) {
+    throw new Error("Persistent paper execution returned an invalid account record; verify database state before retrying.");
+  }
+  const position = persistedAccount.positions.find(({ clientOrderId }) => clientOrderId === prepared.signalId) ?? null;
+  if (!position || position.status !== "OPEN" || typeof position.id !== "string" || !position.id ||
+      position.instrument !== prepared.order.instrument || position.direction !== prepared.order.direction ||
+      !nearlyEqual(position.entryPrice, prepared.order.entryPrice) || !nearlyEqual(position.quantity, prepared.order.quantity) ||
+      !nearlyEqual(persistedAccount.currentBalance, prepared.account.currentBalance) ||
+      persistedAccount.openPositions !== prepared.account.openPositions + 1 ||
+      !nearlyEqual(persistedAccount.currentExposure, prepared.account.currentExposure + prepared.notionalExposure)) {
+    throw new Error("Persistent paper execution returned inconsistent account or position records; verify database state before retrying.");
+  }
+  return position;
+}
+
+/** Execute eligible signals in memory by default, or persist with the supplied authenticated Supabase client/store. */
 export function executeStrategySignal({
-  account,
-  signal,
-  entryPrice,
-  quantity,
-  stopPrice,
-  riskPercent,
+  account, signal, entryPrice, quantity, stopPrice, riskPercent,
   settings = DEFAULT_STRATEGY_EXECUTION_SETTINGS,
-  persistenceStore,
-  supabaseClient,
-  accountId,
+  persistenceStore, supabaseClient, accountId,
 } = {}) {
-  if (persistenceStore && supabaseClient) {
-    return result("REJECTED", signal?.signalId ?? signal?.id, account, {
-      reason: "Provide either persistenceStore or supabaseClient, not both.",
-    });
+  let store;
+  try {
+    store = resolveStore({ persistenceStore, supabaseClient });
+  } catch (error) {
+    const failure = classifyFailure(error);
+    return result(failure.status, signal?.signalId ?? signal?.id, account, { reason: failure.reason });
   }
 
-  let resolvedStore = persistenceStore;
-  if (supabaseClient) {
-    try {
-      resolvedStore = createPersistentPaperTradingStore(supabaseClient);
-    } catch (error) {
-      const failure = classifyFailure(error);
-      return result("FAILED", signal?.signalId ?? signal?.id, account, { reason: failure.reason });
-    }
-  }
-
-  const prepared = prepareSignal({
-    account,
-    signal,
-    entryPrice,
-    quantity,
-    stopPrice,
-    riskPercent,
-    settings,
-    persistenceStore: resolvedStore,
-    accountId,
-  });
+  const prepared = prepareSignal({ account, signal, entryPrice, quantity, stopPrice, riskPercent, settings, persistenceStore: store, accountId });
   if (prepared.rejected) return prepared.rejected;
 
-  if (resolvedStore) {
+  if (store) {
     return (async () => {
       try {
-        const persistedAccount = await resolvedStore.openPosition({
+        const persistedAccount = await store.openPosition({
           accountId: prepared.accountId,
           order: prepared.order,
           maximumSimulatedExposure: settings.maximumSimulatedExposure,
           maximumOpenPositions: settings.maximumOpenPositions,
         });
-        if (!persistedAccount || persistedAccount.executionMode !== "SIMULATION_ONLY" || !Array.isArray(persistedAccount.positions)) {
-          throw new Error("Persistent paper execution returned an invalid account record; verify database state before retrying.");
-        }
-        const position = persistedAccount.positions.find(({ clientOrderId }) => clientOrderId === prepared.signalId) ??
-          (Array.isArray(persistedAccount.tradeHistory)
-            ? persistedAccount.tradeHistory.find(({ clientOrderId }) => clientOrderId === prepared.signalId)
-            : null);
-        if (!position || position.status !== "OPEN" || typeof position.id !== "string") {
-          throw new Error("Persistent paper execution did not return the newly opened position; verify database state before retrying.");
-        }
+        const position = validateOpenedAccount(persistedAccount, prepared);
         return result("EXECUTED", prepared.signalId, persistedAccount, { position, reason: null });
       } catch (error) {
         const failure = classifyFailure(error);
@@ -208,12 +190,56 @@ export function executeStrategySignal({
   }
 }
 
-/** Explicit async entry point for callers that require durable Supabase persistence. */
+/** Persistently closes an existing simulated position and verifies returned account ledger consistency. */
+export async function closeStrategyPaperPosition({ account, positionId, exitPrice, persistenceStore, supabaseClient, accountId } = {}) {
+  const resolvedId = accountId ?? account?.id;
+  if (!account || account.executionMode !== "SIMULATION_ONLY" || !Array.isArray(account.positions) ||
+      typeof resolvedId !== "string" || !resolvedId.trim() || (account?.id && accountId && account.id !== accountId)) {
+    return result("REJECTED", positionId, account, { reason: "A matching persistent simulation account is required." });
+  }
+  let store;
+  try {
+    store = resolveStore({ persistenceStore, supabaseClient });
+    if (!store || typeof store.closePosition !== "function") throw new Error("A persistent paper-trading store is required.");
+  } catch (error) {
+    const failure = classifyFailure(error);
+    return result("REJECTED", positionId, account, { reason: failure.reason });
+  }
+
+  const position = account.positions.find((item) => item.id === positionId && item.status === "OPEN");
+  if (!position) return result("REJECTED", positionId, account, { reason: "An open persisted paper position is required." });
+  if (!Number.isFinite(exitPrice) || exitPrice <= 0) {
+    return result("REJECTED", positionId, account, { reason: "Exit price must be finite and positive." });
+  }
+  const simulatedPnl = (position.direction === "BUY" ? exitPrice - position.entryPrice : position.entryPrice - exitPrice) * position.quantity;
+  if (!Number.isFinite(simulatedPnl)) return result("REJECTED", positionId, account, { reason: "Simulated P&L must be finite." });
+
+  try {
+    const persistedAccount = await store.closePosition({ accountId: resolvedId, positionId, exitPrice });
+    const closedPosition = (Array.isArray(persistedAccount?.closedPositions) ? persistedAccount.closedPositions : [])
+      .find((item) => item.id === positionId) ??
+      (Array.isArray(persistedAccount?.tradeHistory) ? persistedAccount.tradeHistory.find((item) => item.id === positionId) : null);
+    const expectedExposure = account.currentExposure - position.entryPrice * position.quantity;
+    if (!persistedAccount || persistedAccount.executionMode !== "SIMULATION_ONLY" || persistedAccount.id !== resolvedId ||
+        !closedPosition || closedPosition.status !== "CLOSED" || !nearlyEqual(closedPosition.exitPrice, exitPrice) ||
+        !nearlyEqual(closedPosition.simulatedPnl, simulatedPnl) ||
+        !nearlyEqual(persistedAccount.currentBalance, account.currentBalance + simulatedPnl) ||
+        (Number.isFinite(persistedAccount.availableBalance) && !nearlyEqual(persistedAccount.availableBalance, persistedAccount.currentBalance)) ||
+        !nearlyEqual(persistedAccount.currentExposure, Math.max(0, expectedExposure)) ||
+        persistedAccount.openPositions !== account.openPositions - 1) {
+      throw new Error("Persistent close returned inconsistent account or trade records; verify database state before retrying.");
+    }
+    return result("CLOSED", positionId, persistedAccount, { position: closedPosition, reason: null });
+  } catch (error) {
+    const failure = classifyFailure(error);
+    return result(failure.status, positionId, account, { reason: failure.reason });
+  }
+}
+
+/** Explicit async entry point requiring a durable Supabase adapter or authenticated client. */
 export async function executeStrategySignalPersisted(options = {}) {
   if (!options.persistenceStore && !options.supabaseClient) {
-    return result("REJECTED", options.signal?.signalId ?? options.signal?.id, options.account, {
-      reason: "A persistent paper-trading store or authenticated Supabase client is required.",
-    });
+    return result("REJECTED", options.signal?.signalId ?? options.signal?.id, options.account, { reason: "A persistent paper-trading store or authenticated Supabase client is required." });
   }
   return await executeStrategySignal(options);
 }
