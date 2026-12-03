@@ -13,6 +13,10 @@ const persistentAccount = (overrides = {}) => ({
   positions: [], closedPositions: [], tradeHistory: [], ...overrides,
 });
 
+const createSupabaseMock = (data, error = null) => ({
+  rpc: vi.fn().mockResolvedValue({ data, error }),
+});
+
 describe("Strategy-to-paper execution integration", () => {
   it("routes an eligible BUY research signal through risk-managed in-memory execution", () => {
     vi.stubGlobal("crypto", { randomUUID: () => "position-1" });
@@ -78,28 +82,38 @@ describe("Strategy-to-paper execution integration", () => {
     expect(executeStrategySignal({ account, signal: signal(), entryPrice: 10, quantity: 2, settings: settings({ maximumSimulatedExposure: 10 }) }).executionStatus).toBe("REJECTED");
   });
 
-  it("persists an accepted order and uses the database position ID", async () => {
+  it("routes an accepted signal directly through Supabase RPC persistence", async () => {
     const account = persistentAccount();
     const stored = persistentAccount({ currentExposure: 2.2, openPositions: 1, positions: [{ id: "db-position-1", clientOrderId: "signal-1", instrument: "EURUSD", direction: "BUY", entryPrice: 1.1, quantity: 2, status: "OPEN", executionMode: "SIMULATION_ONLY" }] });
-    const persistenceStore = { openPosition: vi.fn().mockResolvedValue(stored) };
-    const response = await executeStrategySignalPersisted({ account, accountId: account.id, signal: signal(), entryPrice: 1.1, quantity: 2, settings: settings(), persistenceStore });
-    expect(persistenceStore.openPosition).toHaveBeenCalledWith({ accountId: "account-1", order: { clientOrderId: "signal-1", instrument: "EURUSD", direction: "BUY", entryPrice: 1.1, quantity: 2 }, maximumSimulatedExposure: 5000, maximumOpenPositions: 2 });
+    const supabaseClient = createSupabaseMock(stored);
+    const response = await executeStrategySignal({ account, signal: signal(), entryPrice: 1.1, quantity: 2, settings: settings(), supabaseClient });
+    expect(supabaseClient.rpc).toHaveBeenCalledWith("open_paper_trading_position", expect.objectContaining({ p_account_id: "account-1", p_client_order_id: "signal-1", p_instrument: "EURUSD", p_direction: "BUY", p_entry_price: 1.1, p_quantity: 2 }));
     expect(response).toMatchObject({ executionStatus: "EXECUTED", position: { id: "db-position-1", clientOrderId: "signal-1" }, account: stored });
   });
 
-  it("returns failure on rejected database operation and never falls back to in-memory success", async () => {
+  it("reports a Supabase persistence error without falling back to memory", async () => {
     const account = persistentAccount();
-    const persistenceStore = { openPosition: vi.fn().mockRejectedValue(new Error("database unavailable")) };
-    const response = await executeStrategySignalPersisted({ account, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings(), persistenceStore });
-    expect(response).toMatchObject({ executionStatus: "FAILED", account, reason: "database unavailable", position: null });
-    expect(persistenceStore.openPosition).toHaveBeenCalledTimes(1);
+    const supabaseClient = createSupabaseMock(null, { message: "database unavailable" });
+    const response = await executeStrategySignalPersisted({ account, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings(), supabaseClient });
+    expect(supabaseClient.rpc).toHaveBeenCalledTimes(1);
+    expect(response).toMatchObject({ executionStatus: "FAILED", account, reason: "Opening paper-trading position failed: database unavailable", position: null });
     expect(account.positions).toEqual([]);
   });
 
-  it("fails closed if the RPC reports success without returning the created position", async () => {
+  it("does not call persistence when signal validation or risk checks reject the order", async () => {
+    const account = persistentAccount({ currentExposure: 190, currentBalance: 1000 });
+    const supabaseClient = createSupabaseMock(account);
+    const invalid = await executeStrategySignalPersisted({ account, signal: signal({ signal: "HOLD" }), entryPrice: 1, quantity: 1, settings: settings(), supabaseClient });
+    const riskRejected = await executeStrategySignalPersisted({ account, signal: signal({ signalId: "signal-2" }), entryPrice: 1, quantity: 1, settings: settings(), supabaseClient });
+    expect(invalid.executionStatus).toBe("REJECTED");
+    expect(riskRejected.executionStatus).toBe("REJECTED");
+    expect(supabaseClient.rpc).not.toHaveBeenCalled();
+  });
+
+  it("fails closed if the persistence response omits the created position", async () => {
     const account = persistentAccount();
-    const persistenceStore = { openPosition: vi.fn().mockResolvedValue(persistentAccount()) };
-    const response = await executeStrategySignal({ account, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings(), persistenceStore });
+    const supabaseClient = createSupabaseMock(persistentAccount());
+    const response = await executeStrategySignal({ account, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings(), supabaseClient });
     expect(response.executionStatus).toBe("FAILED");
     expect(response.reason).toMatch(/verify database state before retrying/);
     expect(response.account).toBe(account);

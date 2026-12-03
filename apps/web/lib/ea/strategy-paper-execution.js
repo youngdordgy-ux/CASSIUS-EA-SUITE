@@ -1,6 +1,7 @@
 import { getInstrument, SUPPORTED_INSTRUMENTS } from "./config";
 import { calculatePositionSize, checkSimulationRisk } from "./risk-manager";
 import { openPaperPosition } from "./paper-trading";
+import { createPersistentPaperTradingStore } from "./paper-trading-persistence";
 
 export const DEFAULT_STRATEGY_EXECUTION_SETTINGS = Object.freeze({
   automaticPaperExecutionEnabled: false,
@@ -126,8 +127,8 @@ function classifyFailure(error) {
 
 /**
  * Executes using in-memory paper accounts by default for backward compatibility.
- * Supply persistenceStore and a persistent account (or accountId) to use atomic Supabase RPC persistence.
- * Returns a result synchronously for in-memory execution and a Promise for persistent execution.
+ * Supply an authenticated Supabase client or persistenceStore with a persistent account
+ * to use the database's atomic paper-trading RPCs. Persistent execution returns a Promise.
  */
 export function executeStrategySignal({
   account,
@@ -138,15 +139,42 @@ export function executeStrategySignal({
   riskPercent,
   settings = DEFAULT_STRATEGY_EXECUTION_SETTINGS,
   persistenceStore,
+  supabaseClient,
   accountId,
 } = {}) {
-  const prepared = prepareSignal({ account, signal, entryPrice, quantity, stopPrice, riskPercent, settings, persistenceStore, accountId });
+  if (persistenceStore && supabaseClient) {
+    return result("REJECTED", signal?.signalId ?? signal?.id, account, {
+      reason: "Provide either persistenceStore or supabaseClient, not both.",
+    });
+  }
+
+  let resolvedStore = persistenceStore;
+  if (supabaseClient) {
+    try {
+      resolvedStore = createPersistentPaperTradingStore(supabaseClient);
+    } catch (error) {
+      const failure = classifyFailure(error);
+      return result("FAILED", signal?.signalId ?? signal?.id, account, { reason: failure.reason });
+    }
+  }
+
+  const prepared = prepareSignal({
+    account,
+    signal,
+    entryPrice,
+    quantity,
+    stopPrice,
+    riskPercent,
+    settings,
+    persistenceStore: resolvedStore,
+    accountId,
+  });
   if (prepared.rejected) return prepared.rejected;
 
-  if (persistenceStore) {
+  if (resolvedStore) {
     return (async () => {
       try {
-        const persistedAccount = await persistenceStore.openPosition({
+        const persistedAccount = await resolvedStore.openPosition({
           accountId: prepared.accountId,
           order: prepared.order,
           maximumSimulatedExposure: settings.maximumSimulatedExposure,
@@ -182,9 +210,9 @@ export function executeStrategySignal({
 
 /** Explicit async entry point for callers that require durable Supabase persistence. */
 export async function executeStrategySignalPersisted(options = {}) {
-  if (!options.persistenceStore) {
+  if (!options.persistenceStore && !options.supabaseClient) {
     return result("REJECTED", options.signal?.signalId ?? options.signal?.id, options.account, {
-      reason: "A persistent paper-trading store is required.",
+      reason: "A persistent paper-trading store or authenticated Supabase client is required.",
     });
   }
   return await executeStrategySignal(options);
