@@ -1,5 +1,5 @@
 import { getInstrument, SUPPORTED_INSTRUMENTS } from "./config";
-import { calculatePositionSize } from "./risk-manager";
+import { calculatePositionSize, checkSimulationRisk } from "./risk-manager";
 import { openPaperPosition } from "./paper-trading";
 
 export const DEFAULT_STRATEGY_EXECUTION_SETTINGS = Object.freeze({
@@ -32,7 +32,103 @@ function validateSettings(settings) {
   return null;
 }
 
-/** Validates a research signal and, when explicitly enabled, submits it only to paper trading. */
+function prepareSignal({ account, signal, entryPrice, quantity, stopPrice, riskPercent, settings, persistenceStore, accountId }) {
+  const signalId = signal?.signalId ?? signal?.id;
+  const invalidSettings = validateSettings(settings);
+  if (invalidSettings) return { rejected: result("REJECTED", signalId, account, { reason: invalidSettings }) };
+  if (!account || account.executionMode !== "SIMULATION_ONLY" ||
+      !Array.isArray(account.positions) || !Number.isFinite(account.currentExposure) ||
+      !Number.isInteger(account.openPositions)) {
+    return { rejected: result("REJECTED", signalId, account, { reason: "A valid simulation-only paper-trading account is required." }) };
+  }
+  if (persistenceStore !== undefined &&
+      (!persistenceStore || typeof persistenceStore.openPosition !== "function" ||
+       typeof (accountId ?? account.id) !== "string" || !(accountId ?? account.id).trim() ||
+       (account.id && accountId && account.id !== accountId))) {
+    return { rejected: result("REJECTED", signalId, account, { reason: "A matching persistent account and paper-trading store are required." }) };
+  }
+  if (!signal || typeof signalId !== "string" || !signalId.trim()) {
+    return { rejected: result("REJECTED", signalId, account, { reason: "A unique strategy signal ID is required." }) };
+  }
+  if (!["BUY", "SELL"].includes(signal.signal) ||
+      (signal.signal === "BUY" && signal.researchSignal !== "LONG") ||
+      (signal.signal === "SELL" && signal.researchSignal !== "SHORT")) {
+    return { rejected: result("REJECTED", signalId, account, { reason: "Only matching BUY/LONG or SELL/SHORT research signals may be executed." }) };
+  }
+  if (!getInstrument(signal.instrument) || !settings.supportedInstruments.includes(signal.instrument)) {
+    return { rejected: result("REJECTED", signalId, account, { reason: "Signal instrument is not enabled for paper execution." }) };
+  }
+  if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
+    return { rejected: result("REJECTED", signalId, account, { reason: "A finite positive simulated entry price is required." }) };
+  }
+  const priorRecords = [...account.positions, ...(Array.isArray(account.tradeHistory) ? account.tradeHistory : [])];
+  if (priorRecords.some((position) => position.clientOrderId === signalId)) {
+    return { rejected: result("REJECTED", signalId, account, { reason: "Duplicate strategy signal." }) };
+  }
+  if (!settings.automaticPaperExecutionEnabled) {
+    return { rejected: result("DISABLED", signalId, account, { reason: "Automatic paper execution is disabled." }) };
+  }
+  if (account.openPositions >= settings.maximumOpenPositions) {
+    return { rejected: result("REJECTED", signalId, account, { reason: "Configured maximum simulated open positions reached." }) };
+  }
+
+  let resolvedQuantity = quantity;
+  if (!Number.isFinite(resolvedQuantity) || resolvedQuantity <= 0) {
+    const validStop = Number.isFinite(stopPrice) && stopPrice > 0 &&
+      (signal.signal === "BUY" ? stopPrice < entryPrice : stopPrice > entryPrice);
+    if (!validStop || !Number.isFinite(riskPercent)) {
+      return { rejected: result("REJECTED", signalId, account, { reason: "A valid position quantity or directional stop and risk percentage are required." }) };
+    }
+    const sizing = calculatePositionSize({ balance: account.currentBalance, riskPercent, entryPrice, stopPrice });
+    if (!sizing.valid || !Number.isFinite(sizing.quantity) || sizing.quantity <= 0) {
+      return { rejected: result("REJECTED", signalId, account, { reason: `Invalid simulated position sizing: ${sizing.errors.join(" ")}` }) };
+    }
+    resolvedQuantity = sizing.quantity;
+  }
+
+  const notionalExposure = entryPrice * resolvedQuantity;
+  if (!Number.isFinite(notionalExposure) || notionalExposure <= 0) {
+    return { rejected: result("REJECTED", signalId, account, { reason: "Simulated order exposure must be finite and positive." }) };
+  }
+  if (account.currentExposure + notionalExposure > settings.maximumSimulatedExposure) {
+    return { rejected: result("REJECTED", signalId, account, { reason: "Configured maximum simulated exposure would be exceeded." }) };
+  }
+  const risk = checkSimulationRisk({
+    ...account,
+    currentExposure: account.currentExposure + notionalExposure,
+    openPositions: account.openPositions + 1,
+  });
+  if (!risk.allowed) {
+    return { rejected: result("REJECTED", signalId, account, { reason: `Simulated order blocked by risk management: ${risk.reasons.join(" ")}` }) };
+  }
+
+  return {
+    signalId,
+    account,
+    order: {
+      clientOrderId: signalId,
+      instrument: signal.instrument,
+      direction: signal.signal,
+      entryPrice,
+      quantity: resolvedQuantity,
+    },
+    accountId: accountId ?? account.id,
+  };
+}
+
+function classifyFailure(error) {
+  const reason = error instanceof Error ? error.message : "Unknown paper execution failure.";
+  const status = /risk management|risk limit|duplicate simulated order|duplicate simulated position ID|unique_paper_order/i.test(reason)
+    ? "REJECTED"
+    : "FAILED";
+  return { status, reason };
+}
+
+/**
+ * Executes using in-memory paper accounts by default for backward compatibility.
+ * Supply persistenceStore and a persistent account (or accountId) to use atomic Supabase RPC persistence.
+ * Returns a result synchronously for in-memory execution and a Promise for persistent execution.
+ */
 export function executeStrategySignal({
   account,
   signal,
@@ -41,84 +137,55 @@ export function executeStrategySignal({
   stopPrice,
   riskPercent,
   settings = DEFAULT_STRATEGY_EXECUTION_SETTINGS,
+  persistenceStore,
+  accountId,
 } = {}) {
-  const signalId = signal?.signalId ?? signal?.id;
-  const executionSettingsError = validateSettings(settings);
-  if (executionSettingsError) return result("REJECTED", signalId, account, { reason: executionSettingsError });
-  if (!account || account.executionMode !== "SIMULATION_ONLY" ||
-      !Array.isArray(account.positions) || !Number.isFinite(account.currentExposure) ||
-      !Number.isInteger(account.openPositions)) {
-    return result("REJECTED", signalId, account, { reason: "A valid simulation-only paper-trading account is required." });
-  }
-  if (!signal || typeof signalId !== "string" || !signalId.trim()) {
-    return result("REJECTED", signalId, account, { reason: "A unique strategy signal ID is required." });
-  }
-  if (!["BUY", "SELL"].includes(signal.signal) ||
-      (signal.signal === "BUY" && signal.researchSignal !== "LONG") ||
-      (signal.signal === "SELL" && signal.researchSignal !== "SHORT")) {
-    return result("REJECTED", signalId, account, { reason: "Only matching BUY/LONG or SELL/SHORT research signals may be executed." });
-  }
-  if (!getInstrument(signal.instrument) || !settings.supportedInstruments.includes(signal.instrument)) {
-    return result("REJECTED", signalId, account, { reason: "Signal instrument is not enabled for paper execution." });
-  }
-  if (!Number.isFinite(entryPrice) || entryPrice <= 0) {
-    return result("REJECTED", signalId, account, { reason: "A finite positive simulated entry price is required." });
-  }
-  if (account.positions.some((position) => position.clientOrderId === signalId)) {
-    return result("REJECTED", signalId, account, { reason: "Duplicate strategy signal." });
-  }
-  if (!settings.automaticPaperExecutionEnabled) {
-    return result("DISABLED", signalId, account, { reason: "Automatic paper execution is disabled." });
-  }
-  if (account.openPositions >= settings.maximumOpenPositions) {
-    return result("REJECTED", signalId, account, { reason: "Configured maximum simulated open positions reached." });
-  }
+  const prepared = prepareSignal({ account, signal, entryPrice, quantity, stopPrice, riskPercent, settings, persistenceStore, accountId });
+  if (prepared.rejected) return prepared.rejected;
 
-  let resolvedQuantity = quantity;
-  if (!Number.isFinite(resolvedQuantity) || resolvedQuantity <= 0) {
-    const validStop = Number.isFinite(stopPrice) && stopPrice > 0 &&
-      (signal.signal === "BUY" ? stopPrice < entryPrice : stopPrice > entryPrice);
-    if (!validStop || !Number.isFinite(riskPercent)) {
-      return result("REJECTED", signalId, account, { reason: "A valid position quantity or directional stop and risk percentage are required." });
-    }
-    const sizing = calculatePositionSize({
-      balance: account.currentBalance,
-      riskPercent,
-      entryPrice,
-      stopPrice,
-    });
-    if (!sizing.valid || !Number.isFinite(sizing.quantity) || sizing.quantity <= 0) {
-      return result("REJECTED", signalId, account, { reason: `Invalid simulated position sizing: ${sizing.errors.join(" ")}` });
-    }
-    resolvedQuantity = sizing.quantity;
-  }
-
-  const notionalExposure = entryPrice * resolvedQuantity;
-  if (!Number.isFinite(notionalExposure) || notionalExposure <= 0) {
-    return result("REJECTED", signalId, account, { reason: "Simulated order exposure must be finite and positive." });
-  }
-  if (account.currentExposure + notionalExposure > settings.maximumSimulatedExposure) {
-    return result("REJECTED", signalId, account, { reason: "Configured maximum simulated exposure would be exceeded." });
+  if (persistenceStore) {
+    return (async () => {
+      try {
+        const persistedAccount = await persistenceStore.openPosition({
+          accountId: prepared.accountId,
+          order: prepared.order,
+          maximumSimulatedExposure: settings.maximumSimulatedExposure,
+          maximumOpenPositions: settings.maximumOpenPositions,
+        });
+        if (!persistedAccount || persistedAccount.executionMode !== "SIMULATION_ONLY" || !Array.isArray(persistedAccount.positions)) {
+          throw new Error("Persistent paper execution returned an invalid account record; verify database state before retrying.");
+        }
+        const position = persistedAccount.positions.find(({ clientOrderId }) => clientOrderId === prepared.signalId) ??
+          (Array.isArray(persistedAccount.tradeHistory)
+            ? persistedAccount.tradeHistory.find(({ clientOrderId }) => clientOrderId === prepared.signalId)
+            : null);
+        if (!position || position.status !== "OPEN" || typeof position.id !== "string") {
+          throw new Error("Persistent paper execution did not return the newly opened position; verify database state before retrying.");
+        }
+        return result("EXECUTED", prepared.signalId, persistedAccount, { position, reason: null });
+      } catch (error) {
+        const failure = classifyFailure(error);
+        return result(failure.status, prepared.signalId, prepared.account, { reason: failure.reason });
+      }
+    })();
   }
 
   try {
-    const updatedAccount = openPaperPosition({
-      account,
-      order: {
-        clientOrderId: signalId,
-        instrument: signal.instrument,
-        direction: signal.signal,
-        entryPrice,
-        quantity: resolvedQuantity,
-      },
-    });
-    const position = updatedAccount.positions.find(({ clientOrderId }) => clientOrderId === signalId) ?? null;
-    return result("EXECUTED", signalId, updatedAccount, { position, reason: null });
+    const updatedAccount = openPaperPosition({ account: prepared.account, order: prepared.order });
+    const position = updatedAccount.positions.find(({ clientOrderId }) => clientOrderId === prepared.signalId) ?? null;
+    return result("EXECUTED", prepared.signalId, updatedAccount, { position, reason: null });
   } catch (error) {
-    const reason = error instanceof Error ? error.message : "Unknown paper execution failure.";
-    const status = /risk management|duplicate simulated order|duplicate simulated position ID/i.test(reason)
-      ? "REJECTED"
-      : "FAILED";
-    return result(status, signalId, account, { reason });
+    const failure = classifyFailure(error);
+    return result(failure.status, prepared.signalId, prepared.account, { reason: failure.reason });
   }
+}
+
+/** Explicit async entry point for callers that require durable Supabase persistence. */
+export async function executeStrategySignalPersisted(options = {}) {
+  if (!options.persistenceStore) {
+    return result("REJECTED", options.signal?.signalId ?? options.signal?.id, options.account, {
+      reason: "A persistent paper-trading store is required.",
+    });
+  }
+  return await executeStrategySignal(options);
 }

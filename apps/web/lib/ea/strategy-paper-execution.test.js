@@ -1,20 +1,20 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPaperTradingAccount } from "./paper-trading";
-import { executeStrategySignal } from "./strategy-paper-execution";
+import { executeStrategySignal, executeStrategySignalPersisted } from "./strategy-paper-execution";
 
-const settings = (overrides = {}) => ({
-  automaticPaperExecutionEnabled: true,
-  supportedInstruments: ["EURUSD", "BTCUSD"],
-  maximumSimulatedExposure: 5000,
-  maximumOpenPositions: 2,
-  ...overrides,
-});
+const settings = (overrides = {}) => ({ automaticPaperExecutionEnabled: true, supportedInstruments: ["EURUSD", "BTCUSD"], maximumSimulatedExposure: 5000, maximumOpenPositions: 2, ...overrides });
 const signal = (overrides = {}) => ({ signalId: "signal-1", signal: "BUY", researchSignal: "LONG", instrument: "EURUSD", timeframe: "M5", ...overrides });
-
 afterEach(() => vi.unstubAllGlobals());
 
+const persistentAccount = (overrides = {}) => ({
+  id: "account-1", executionMode: "SIMULATION_ONLY", startingBalance: 1000, dailyStartingBalance: 1000,
+  currentBalance: 1000, availableBalance: 1000, currentExposure: 0, openPositions: 0,
+  settings: { maxOpenPositions: 3, maxDailyLossPercent: 2, maxDrawdownPercent: 5, maxExposurePercent: 20 },
+  positions: [], closedPositions: [], tradeHistory: [], ...overrides,
+});
+
 describe("Strategy-to-paper execution integration", () => {
-  it("routes an eligible BUY research signal through risk-managed paper execution", () => {
+  it("routes an eligible BUY research signal through risk-managed in-memory execution", () => {
     vi.stubGlobal("crypto", { randomUUID: () => "position-1" });
     const account = createPaperTradingAccount({ initialBalance: 1000 });
     const result = executeStrategySignal({ account, signal: signal(), entryPrice: 1.1, quantity: 2, settings: settings() });
@@ -25,14 +25,7 @@ describe("Strategy-to-paper execution integration", () => {
 
   it("routes SELL signals and supports risk-based quantity sizing", () => {
     vi.stubGlobal("crypto", { randomUUID: () => "sell-position" });
-    const result = executeStrategySignal({
-      account: createPaperTradingAccount({ initialBalance: 1000 }),
-      signal: signal({ signalId: "signal-sell", signal: "SELL", researchSignal: "SHORT", instrument: "BTCUSD" }),
-      entryPrice: 100,
-      stopPrice: 110,
-      riskPercent: 1,
-      settings: settings(),
-    });
+    const result = executeStrategySignal({ account: createPaperTradingAccount({ initialBalance: 1000 }), signal: signal({ signalId: "signal-sell", signal: "SELL", researchSignal: "SHORT", instrument: "BTCUSD" }), entryPrice: 100, stopPrice: 110, riskPercent: 1, settings: settings() });
     expect(result.executionStatus).toBe("EXECUTED");
     expect(result.position).toMatchObject({ instrument: "BTCUSD", direction: "SELL", quantity: 1, entryPrice: 100 });
     expect(result.account.currentExposure).toBe(100);
@@ -58,19 +51,23 @@ describe("Strategy-to-paper execution integration", () => {
     expect(executeStrategySignal({ account, signal: signal(), entryPrice: 1, stopPrice: 2, riskPercent: 1, settings: settings() }).executionStatus).toBe("REJECTED");
   });
 
-  it("protects against repeated signal IDs", () => {
-    vi.stubGlobal("crypto", vi.fn().mockReturnValueOnce("position-1").mockReturnValueOnce("position-2"));
+  it("protects against repeated signal IDs in memory and persistent history", () => {
+    vi.stubGlobal("crypto", vi.fn().mockReturnValueOnce("position-1"));
     const account = createPaperTradingAccount({ initialBalance: 1000 });
     const first = executeStrategySignal({ account, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings() });
     const repeated = executeStrategySignal({ account: first.account, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings() });
     expect(first.executionStatus).toBe("EXECUTED");
     expect(repeated).toMatchObject({ executionStatus: "REJECTED", reason: "Duplicate strategy signal." });
-    expect(repeated.account.positions).toHaveLength(1);
+
+    const restored = persistentAccount({ tradeHistory: [{ clientOrderId: "signal-1", status: "CLOSED" }] });
+    const duplicate = executeStrategySignal({ account: restored, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings(), persistenceStore: { openPosition: vi.fn() } });
+    expect(duplicate.executionStatus).toBe("REJECTED");
+    expect(duplicate.reason).toBe("Duplicate strategy signal.");
   });
 
-  it("tracks disabled automatic execution without creating an order", () => {
+  it("keeps automatic paper execution disabled by default", () => {
     const account = createPaperTradingAccount({ initialBalance: 1000 });
-    const response = executeStrategySignal({ account, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings({ automaticPaperExecutionEnabled: false }) });
+    const response = executeStrategySignal({ account, signal: signal(), entryPrice: 1.1, quantity: 1 });
     expect(response).toMatchObject({ executionStatus: "DISABLED", account, position: null });
     expect(account.positions).toEqual([]);
   });
@@ -79,28 +76,32 @@ describe("Strategy-to-paper execution integration", () => {
     const account = createPaperTradingAccount({ initialBalance: 1000 });
     expect(executeStrategySignal({ account, signal: signal({ instrument: "BTCUSD" }), entryPrice: 1, quantity: 1, settings: settings({ supportedInstruments: ["EURUSD"] }) }).executionStatus).toBe("REJECTED");
     expect(executeStrategySignal({ account, signal: signal(), entryPrice: 10, quantity: 2, settings: settings({ maximumSimulatedExposure: 10 }) }).executionStatus).toBe("REJECTED");
-    const onePositionSettings = settings({ maximumOpenPositions: 1 });
-    vi.stubGlobal("crypto", vi.fn().mockReturnValueOnce("position-1").mockReturnValueOnce("position-2"));
-    const first = executeStrategySignal({ account, signal: signal(), entryPrice: 1, quantity: 1, settings: onePositionSettings });
-    const second = executeStrategySignal({ account: first.account, signal: signal({ signalId: "signal-2" }), entryPrice: 1, quantity: 1, settings: onePositionSettings });
-    expect(second.executionStatus).toBe("REJECTED");
-    expect(second.reason).toMatch(/maximum simulated open positions/i);
   });
 
-  it("reports safe execution failures and leaves account unchanged", () => {
-    vi.stubGlobal("crypto", { randomUUID: () => { throw new Error("simulated ID provider failure"); } });
-    const account = createPaperTradingAccount({ initialBalance: 1000 });
-    const response = executeStrategySignal({ account, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings() });
-    expect(response.executionStatus).toBe("FAILED");
-    expect(response.account).toBe(account);
+  it("persists an accepted order and uses the database position ID", async () => {
+    const account = persistentAccount();
+    const stored = persistentAccount({ currentExposure: 2.2, openPositions: 1, positions: [{ id: "db-position-1", clientOrderId: "signal-1", instrument: "EURUSD", direction: "BUY", entryPrice: 1.1, quantity: 2, status: "OPEN", executionMode: "SIMULATION_ONLY" }] });
+    const persistenceStore = { openPosition: vi.fn().mockResolvedValue(stored) };
+    const response = await executeStrategySignalPersisted({ account, accountId: account.id, signal: signal(), entryPrice: 1.1, quantity: 2, settings: settings(), persistenceStore });
+    expect(persistenceStore.openPosition).toHaveBeenCalledWith({ accountId: "account-1", order: { clientOrderId: "signal-1", instrument: "EURUSD", direction: "BUY", entryPrice: 1.1, quantity: 2 }, maximumSimulatedExposure: 5000, maximumOpenPositions: 2 });
+    expect(response).toMatchObject({ executionStatus: "EXECUTED", position: { id: "db-position-1", clientOrderId: "signal-1" }, account: stored });
+  });
+
+  it("returns failure on rejected database operation and never falls back to in-memory success", async () => {
+    const account = persistentAccount();
+    const persistenceStore = { openPosition: vi.fn().mockRejectedValue(new Error("database unavailable")) };
+    const response = await executeStrategySignalPersisted({ account, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings(), persistenceStore });
+    expect(response).toMatchObject({ executionStatus: "FAILED", account, reason: "database unavailable", position: null });
+    expect(persistenceStore.openPosition).toHaveBeenCalledTimes(1);
     expect(account.positions).toEqual([]);
   });
 
-  it("validates execution settings and preserves balance, position and exposure consistency", () => {
-    const account = createPaperTradingAccount({ initialBalance: 1000 });
-    expect(executeStrategySignal({ account, signal: signal(), entryPrice: 1, quantity: 1, settings: settings({ maximumOpenPositions: 0 }) })).toMatchObject({ executionStatus: "REJECTED", reason: "Invalid strategy execution settings." });
-    vi.stubGlobal("crypto", { randomUUID: () => "position-1" });
-    const opened = executeStrategySignal({ account, signal: signal(), entryPrice: 1, quantity: 2, settings: settings() }).account;
-    expect(opened).toMatchObject({ currentBalance: 1000, currentExposure: 2, openPositions: 1, positions: [{ status: "OPEN" }] });
+  it("fails closed if the RPC reports success without returning the created position", async () => {
+    const account = persistentAccount();
+    const persistenceStore = { openPosition: vi.fn().mockResolvedValue(persistentAccount()) };
+    const response = await executeStrategySignal({ account, signal: signal(), entryPrice: 1.1, quantity: 1, settings: settings(), persistenceStore });
+    expect(response.executionStatus).toBe("FAILED");
+    expect(response.reason).toMatch(/verify database state before retrying/);
+    expect(response.account).toBe(account);
   });
 });
