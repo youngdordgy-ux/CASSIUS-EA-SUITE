@@ -32,11 +32,21 @@ export function createPersistentPaperTradingStore(client) {
       if (!Number.isFinite(initialBalance) || initialBalance <= 0) {
         throw new Error("Initial paper-trading balance must be finite and positive.");
       }
-      const data = unwrap(await client.rpc("create_paper_trading_account", {
+      return unwrap(await client.rpc("create_paper_trading_account", {
         p_initial_balance: initialBalance,
         p_settings: settings,
       }), "Creating paper-trading account");
-      return data;
+    },
+
+    /** Atomically retrieves the authenticated user's account or initializes it once. */
+    async getOrCreateAccount({ initialBalance = EA_CONFIG.simulation.initialBalance, settings = DEFAULT_SETTINGS } = {}) {
+      if (!Number.isFinite(initialBalance) || initialBalance <= 0) {
+        throw new Error("Initial paper-trading balance must be finite and positive.");
+      }
+      return unwrap(await client.rpc("get_or_create_paper_trading_account", {
+        p_initial_balance: initialBalance,
+        p_settings: settings,
+      }), "Loading or initializing paper-trading account");
     },
 
     async getAccount({ accountId, markPrices = {} } = {}) {
@@ -82,3 +92,4 @@ export function createPersistentPaperTradingStore(client) {
     },
   });
 }
+
